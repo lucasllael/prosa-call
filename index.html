@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Prosa · Call</title>
+<meta name="theme-color" content="#121016">
+<link rel="icon" href="icon.png">
+<style>
+  :root { --bg:#121016; --panel:#1c1922; --line:#2c2834; --text:#eee9f3; --mute:#9a93a6; --acc:#ff7a59; --ok:#3ccf91; --bad:#ff5d6c; }
+  * { box-sizing:border-box; margin:0; }
+  html, body { height:100%; }
+  body { background:var(--bg); color:var(--text); font:15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; display:flex; flex-direction:column; }
+  button { font:inherit; color:inherit; border:0; cursor:pointer; }
+  .hidden { display:none !important; }
+
+  /* entrada */
+  #lobby { margin:auto; width:min(380px, 92vw); background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:28px; display:flex; flex-direction:column; gap:14px; }
+  #lobby h1 { font-size:26px; letter-spacing:-.02em; }
+  #lobby h1 span { color:var(--acc); }
+  #lobby p { color:var(--mute); }
+  #lobby input { background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:12px 14px; color:var(--text); font:inherit; outline:none; }
+  #lobby input:focus { border-color:var(--acc); }
+  .btn { background:var(--line); border-radius:10px; padding:12px 16px; font-weight:600; display:inline-flex; align-items:center; justify-content:center; gap:8px; white-space:nowrap; }
+  .btn:hover { filter:brightness(1.15); }
+  .btn.acc { background:var(--acc); color:#1a0f0b; }
+  .btn.off { background:var(--bad); color:#fff; }
+  .btn.on { background:var(--ok); color:#06140d; }
+  .room { font-size:13px; color:var(--mute); }
+  .room b { color:var(--text); font-family:ui-monospace, Consolas, monospace; }
+
+  /* call */
+  #call { flex:1; display:flex; flex-direction:column; min-height:0; }
+  header { display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header .brand { font-weight:700; }
+  header .brand span { color:var(--acc); }
+  #people { display:flex; gap:6px; flex-wrap:wrap; flex:1; }
+  .chip { background:var(--panel); border:1px solid var(--line); border-radius:99px; padding:4px 10px; font-size:13px; display:inline-flex; align-items:center; gap:6px; }
+  .chip i { width:8px; height:8px; border-radius:50%; background:var(--ok); }
+  .chip.talk i { box-shadow:0 0 0 3px rgba(60,207,145,.35); }
+  .chip.nomic i { background:var(--bad); }
+  #status { font-size:13px; color:var(--mute); }
+
+  #stage { flex:1; position:relative; background:#000; min-height:0; display:flex; align-items:center; justify-content:center; }
+  #stage video { width:100%; height:100%; object-fit:contain; background:#000; }
+  #empty { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; color:var(--mute); text-align:center; padding:20px; }
+  #empty b { color:var(--text); font-size:18px; }
+  #who { position:absolute; left:12px; top:12px; background:rgba(0,0,0,.55); padding:4px 10px; border-radius:8px; font-size:13px; }
+
+  footer { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); align-items:center; flex-wrap:wrap; justify-content:center; padding-bottom:max(10px, env(safe-area-inset-bottom)); }
+  footer label { display:inline-flex; align-items:center; gap:8px; color:var(--mute); font-size:13px; }
+  footer input[type=range] { accent-color:var(--acc); width:110px; }
+  #toast { position:fixed; left:50%; bottom:84px; transform:translateX(-50%); background:var(--panel); border:1px solid var(--line); padding:10px 16px; border-radius:10px; opacity:0; transition:opacity .2s; pointer-events:none; max-width:90vw; text-align:center; }
+  #toast.show { opacity:1; }
+</style>
+</head>
+<body>
+
+<div id="lobby">
+  <h1>Prosa<span>.</span></h1>
+  <p>Call com voz e tela compartilhada, sem conta. Entra e manda o link pro seu amigo.</p>
+  <input id="name" maxlength="24" placeholder="Seu nome" autocomplete="nickname">
+  <button class="btn acc" id="enter">Entrar na call</button>
+  <div class="room">Sala: <b id="room-code"></b></div>
+</div>
+
+<div id="call" class="hidden">
+  <header>
+    <div class="brand">Prosa<span>.</span></div>
+    <div id="people"></div>
+    <div id="status">Conectando…</div>
+    <button class="btn" id="copy">Copiar link</button>
+  </header>
+  <div id="stage">
+    <video id="screen" playsinline autoplay></video>
+    <div id="who" class="hidden"></div>
+    <div id="empty"><b>Ninguém compartilhando a tela</b><span>No PC, clique em "Compartilhar tela" e marque "Compartilhar áudio" para o som do filme ir junto. Use fone para não dar eco.</span></div>
+  </div>
+  <footer>
+    <button class="btn on" id="mic">Mic ligado</button>
+    <button class="btn acc" id="share">Compartilhar tela</button>
+    <label>Volume da tela <input type="range" id="vol" min="0" max="100" value="100"></label>
+    <button class="btn" id="full">Tela cheia</button>
+    <button class="btn off" id="leave">Sair</button>
+  </footer>
+</div>
+
+<div id="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const PREFIX = 'prosa-call-v1-';
+const ICE = { iceServers: [
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+] };
+
+/* sala: vem do link (?sala=xxxx) ou é criada agora */
+const params = new URLSearchParams(location.search);
+let ROOM = (params.get('sala') || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+if (!ROOM) {
+  ROOM = Math.random().toString(36).slice(2, 8);
+  history.replaceState(null, '', location.pathname + '?sala=' + ROOM);
+}
+$('#room-code').textContent = ROOM;
+const HOST_ID = PREFIX + ROOM;
+const link = () => location.origin + location.pathname + '?sala=' + ROOM;
+
+$('#name').value = localStorage.getItem('prosa-nome') || '';
+let toastT;
+function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3000); }
+
+/* ---------- estado ---------- */
+let peer = null, isHost = false, myName = '', mic = null, micOn = true, screen = null, leaving = false;
+const peers = new Map();   // id -> { conn, micCall, scrOut, scrIn, name, audio, nomic }
+let watching = null;       // id de quem está com a tela no palco
+const P = id => { if (!peers.has(id)) peers.set(id, { name:'…' }); return peers.get(id); };
+
+/* áudio: opus em estéreo e com taxa alta (som de filme bom) */
+function sdpHi(sdp){
+  const m = sdp.match(/a=rtpmap:(\d+) opus\/48000/i);
+  if (!m) return sdp;
+  const pt = m[1];
+  return sdp.replace(new RegExp('a=fmtp:' + pt + ' ([^\\r\\n]*)'), (all, p) =>
+    'a=fmtp:' + pt + ' ' + p.replace(/;?(stereo|sprop-stereo|maxaveragebitrate)=[^;]*/g, '') + ';stereo=1;sprop-stereo=1;maxaveragebitrate=256000');
+}
+/* vídeo da tela: até 8 Mbps, 30 fps */
+function tune(call){
+  const pc = call.peerConnection; if (!pc) return;
+  const go = () => pc.getSenders().forEach(s => {
+    if (!s.track || s.track.kind !== 'video') return;
+    const p = s.getParameters(); p.encodings = p.encodings?.length ? p.encodings : [{}];
+    p.encodings[0].maxBitrate = 8_000_000; p.encodings[0].maxFramerate = 30;
+    p.degradationPreference = 'balanced';
+    s.setParameters(p).catch(() => {});
+  });
+  go(); pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'connected') go(); });
+}
+
+function silentStream(){
+  const ctx = new AudioContext(); const dst = ctx.createMediaStreamDestination();
+  return dst.stream;
+}
+
+/* ---------- entrar ---------- */
+$('#enter').onclick = async () => {
+  myName = $('#name').value.trim() || 'Convidado';
+  localStorage.setItem('prosa-nome', myName);
+  $('#enter').disabled = true; $('#enter').textContent = 'Pedindo o microfone…';
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation:true, noiseSuppression:true, autoGainControl:true } });
+  } catch {
+    mic = silentStream(); micOn = false;
+    toast('Sem microfone: você entra só ouvindo.');
+  }
+  $('#lobby').classList.add('hidden'); $('#call').classList.remove('hidden');
+  if (!navigator.mediaDevices.getDisplayMedia) $('#share').classList.add('hidden');   // celular não compartilha tela
+  paintMic(); paintPeople(); join();
+};
+
+function join(){
+  if (leaving) return;
+  status('Conectando…');
+  if (peer) { try { peer.destroy(); } catch {} }
+  /* quem chega primeiro vira o "anfitrião" da sala; os outros se conectam a ele */
+  const p = new Peer(HOST_ID, { config:ICE, debug:1 });
+  peer = p;
+  p.on('open', () => { isHost = true; setup(p); status('Esperando seu amigo entrar…'); });
+  p.on('error', e => {
+    if (e.type === 'unavailable-id') {
+      p.destroy();
+      const g = new Peer({ config:ICE, debug:1 }); peer = g;
+      g.on('open', () => { isHost = false; setup(g); connectTo(HOST_ID); });
+      g.on('error', onErr);
+    } else onErr(e);
+  });
+}
+function onErr(e){
+  if (e.type === 'peer-unavailable') { setTimeout(join, 1200); return; }   // anfitrião saiu: tenta assumir a sala
+  if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error' || e.type === 'socket-closed') { status('Reconectando…'); setTimeout(join, 2500); return; }
+  console.warn(e);
+}
+
+function setup(p){
+  p.on('connection', conn => {
+    wireConn(conn);
+    conn.on('open', () => {
+      if (isHost) conn.send({ t:'peers', list:[...peers.keys()].filter(id => id !== conn.peer && peers.get(id).conn?.open) });
+    });
+  });
+  p.on('call', call => {
+    const type = call.metadata?.type;
+    if (type === 'screen') { call.answer(undefined, { sdpTransform:sdpHi }); wireScreenIn(call); }
+    else { call.answer(mic, { sdpTransform:sdpHi }); wireMic(call); }
+  });
+  p.on('disconnected', () => { if (!leaving && !p.destroyed) p.reconnect(); });
+}
+
+function connectTo(id){
+  if (id === peer.id) return;
+  const conn = peer.connect(id, { reliable:true, metadata:{ name:myName } });
+  wireConn(conn);
+  const call = peer.call(id, mic, { metadata:{ type:'mic' }, sdpTransform:sdpHi });
+  wireMic(call);
+}
+
+function wireConn(conn){
+  const x = P(conn.peer); x.conn = conn;
+  if (conn.metadata?.name) x.name = conn.metadata.name;
+  conn.on('open', () => {
+    conn.send({ t:'hi', name:myName, nomic:!micOn });
+    if (screen) shareTo(conn.peer);
+    status(''); paintPeople();
+  });
+  conn.on('data', m => {
+    if (m.t === 'hi') { x.name = m.name; x.nomic = m.nomic; paintPeople(); toast(m.name + ' entrou na call.'); }
+    else if (m.t === 'mic') { x.nomic = !m.on; paintPeople(); }
+    else if (m.t === 'peers') m.list.forEach(id => { if (!peers.get(id)?.conn) connectTo(id); });
+    else if (m.t === 'screen-off') screenGone(conn.peer);
+  });
+  conn.on('close', () => dropPeer(conn.peer));
+  conn.on('error', () => dropPeer(conn.peer));
+}
+function wireMic(call){
+  const x = P(call.peer); x.micCall = call;
+  call.on('stream', s => {
+    if (!x.audio) { x.audio = new Audio(); x.audio.autoplay = true; document.body.appendChild(x.audio); }
+    x.audio.srcObject = s; x.audio.play().catch(blocked);
+  });
+}
+function wireScreenIn(call){
+  const x = P(call.peer); x.scrIn = call;
+  call.on('stream', s => {
+    watching = call.peer;
+    const v = $('#screen'); v.srcObject = s; v.muted = false; v.volume = $('#vol').value / 100; v.play().catch(blocked);
+    $('#empty').classList.add('hidden'); $('#who').textContent = (x.name || 'Alguém') + ' está compartilhando'; $('#who').classList.remove('hidden');
+    s.getVideoTracks()[0]?.addEventListener('ended', () => screenGone(call.peer));
+  });
+  call.on('close', () => screenGone(call.peer));
+}
+function screenGone(id){
+  const x = peers.get(id); if (x?.scrIn) { try { x.scrIn.close(); } catch {} x.scrIn = null; }
+  if (watching === id) { watching = null; if (!screen) clearStage(); }
+}
+function clearStage(){ $('#screen').srcObject = null; $('#empty').classList.remove('hidden'); $('#who').classList.add('hidden'); }
+
+function dropPeer(id){
+  const x = peers.get(id); if (!x) return;
+  const name = x.name;
+  ['micCall', 'scrOut', 'scrIn'].forEach(k => { try { x[k]?.close(); } catch {} });
+  x.audio?.remove(); peers.delete(id);
+  if (watching === id) { watching = null; if (!screen) clearStage(); }
+  paintPeople();
+  if (!leaving) {
+    toast((name && name !== '…' ? name : 'Alguém') + ' saiu da call.');
+    if (id === HOST_ID && !isHost) setTimeout(join, 800);   // anfitrião caiu: alguém assume a sala
+  }
+}
+
+/* ---------- tela ---------- */
+$('#share').onclick = async () => {
+  if (screen) return stopShare();
+  try {
+    screen = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate:{ ideal:30, max:30 }, width:{ ideal:1920 }, height:{ ideal:1080 } },
+      audio: { echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:2 },
+      systemAudio: 'include', selfBrowserSurface: 'exclude', surfaceSwitching: 'include',
+    });
+  } catch { return; }
+  const vt = screen.getVideoTracks()[0]; if (vt) vt.contentHint = 'motion';
+  if (!screen.getAudioTracks().length) toast('Sem áudio da tela. Para o som do filme ir junto, marque "Compartilhar áudio".');
+  vt?.addEventListener('ended', stopShare);
+  const v = $('#screen'); v.srcObject = screen; v.muted = true; v.play().catch(() => {});
+  $('#empty').classList.add('hidden'); $('#who').textContent = 'Você está compartilhando'; $('#who').classList.remove('hidden');
+  $('#share').textContent = 'Parar de compartilhar'; $('#share').classList.replace('acc', 'off');
+  peers.forEach((x, id) => { if (x.conn?.open) shareTo(id); });
+};
+function shareTo(id){
+  const x = P(id); if (x.scrOut) try { x.scrOut.close(); } catch {}
+  x.scrOut = peer.call(id, screen, { metadata:{ type:'screen' }, sdpTransform:sdpHi });
+  tune(x.scrOut);
+}
+function stopShare(){
+  if (!screen) return;
+  screen.getTracks().forEach(t => t.stop()); screen = null;
+  peers.forEach(x => { if (x.scrOut) { try { x.scrOut.close(); } catch {} x.scrOut = null; } try { x.conn?.open && x.conn.send({ t:'screen-off' }); } catch {} });
+  $('#share').textContent = 'Compartilhar tela'; $('#share').classList.replace('off', 'acc');
+  if (watching && peers.get(watching)?.scrIn) { $('#screen').srcObject = peers.get(watching).scrIn.remoteStream; $('#screen').muted = false; }
+  else clearStage();
+}
+
+/* ---------- controles ---------- */
+function paintMic(){ const b = $('#mic'); b.textContent = micOn ? 'Mic ligado' : 'Mic desligado'; b.className = 'btn ' + (micOn ? 'on' : 'off'); }
+$('#mic').onclick = () => {
+  micOn = !micOn; mic.getAudioTracks().forEach(t => t.enabled = micOn); paintMic(); paintPeople();
+  peers.forEach(x => { try { x.conn?.open && x.conn.send({ t:'mic', on:micOn }); } catch {} });
+};
+$('#vol').oninput = e => { if (!screen) $('#screen').volume = e.target.value / 100; };
+$('#full').onclick = () => {
+  const el = $('#stage'), v = $('#screen');
+  if (document.fullscreenElement) return document.exitFullscreen();
+  if (el.requestFullscreen) el.requestFullscreen().catch(() => v.webkitEnterFullscreen?.());
+  else v.webkitEnterFullscreen?.();   // iPhone
+};
+$('#copy').onclick = async () => {
+  const url = link();
+  if (navigator.share && /Android|iPhone|iPad/i.test(navigator.userAgent)) { navigator.share({ title:'Prosa', text:'Entra na call:', url }).catch(() => {}); return; }
+  try { await navigator.clipboard.writeText(url); toast('Link copiado. Manda pro seu amigo.'); }
+  catch { prompt('Copie o link:', url); }
+};
+$('#leave').onclick = () => {
+  leaving = true; stopShare();
+  peers.forEach((x, id) => dropPeer(id));
+  try { peer?.destroy(); } catch {}
+  mic?.getTracks().forEach(t => t.stop());
+  location.reload();
+};
+addEventListener('beforeunload', () => { leaving = true; try { peer?.destroy(); } catch {} });
+
+/* celular às vezes bloqueia o som até um toque na tela */
+function blocked(){ toast('Toque na tela para ativar o som.'); }
+addEventListener('pointerdown', () => {
+  peers.forEach(x => x.audio?.paused && x.audio.play().catch(() => {}));
+  const v = $('#screen'); if (v.srcObject && v.paused) v.play().catch(() => {});
+}, true);
+
+function status(s){ $('#status').textContent = s; }
+function paintPeople(){
+  const list = [{ name: myName + ' (você)', nomic: !micOn }, ...[...peers.values()].filter(x => x.conn?.open)];
+  $('#people').innerHTML = list.map(x => `<span class="chip ${x.nomic ? 'nomic' : ''}"><i></i>${String(x.name).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]))}</span>`).join('');
+  if (list.length > 1) status(''); else status(isHost ? 'Esperando seu amigo entrar…' : 'Conectando…');
+}
+</script>
+</body>
+</html>
