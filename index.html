@@ -118,12 +118,17 @@ let watching = null;       // id de quem está com a tela no palco
 const P = id => { if (!peers.has(id)) peers.set(id, { name:'…' }); return peers.get(id); };
 
 /* áudio: opus em estéreo e com taxa alta (som de filme bom) */
+function fmtp(sdp, pt, extra){
+  const re = new RegExp('a=fmtp:' + pt + ' ([^\\r\\n]*)');
+  if (re.test(sdp)) return sdp.replace(re, (all, p) => 'a=fmtp:' + pt + ' ' + p + ';' + extra);
+  return sdp.replace(new RegExp('(a=rtpmap:' + pt + ' [^\\r\\n]*)'), '$1\r\na=fmtp:' + pt + ' ' + extra);
+}
 function sdpHi(sdp){
-  const m = sdp.match(/a=rtpmap:(\d+) opus\/48000/i);
-  if (!m) return sdp;
-  const pt = m[1];
-  return sdp.replace(new RegExp('a=fmtp:' + pt + ' ([^\\r\\n]*)'), (all, p) =>
-    'a=fmtp:' + pt + ' ' + p.replace(/;?(stereo|sprop-stereo|maxaveragebitrate)=[^;]*/g, '') + ';stereo=1;sprop-stereo=1;maxaveragebitrate=256000');
+  const o = sdp.match(/a=rtpmap:(\d+) opus\/48000/i);
+  if (o) sdp = fmtp(sdp, o[1], 'stereo=1;sprop-stereo=1;maxaveragebitrate=256000');
+  /* vídeo já começa em 4 Mbps em vez de subir devagar do zero */
+  for (const m of [...sdp.matchAll(/a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\/90000/gi)]) sdp = fmtp(sdp, m[1], 'x-google-start-bitrate=4000;x-google-min-bitrate=1500');
+  return sdp;
 }
 /* vídeo da tela: até 8 Mbps, 30 fps */
 function tune(call){
@@ -131,7 +136,7 @@ function tune(call){
   const go = () => pc.getSenders().forEach(s => {
     if (!s.track || s.track.kind !== 'video') return;
     const p = s.getParameters(); p.encodings = p.encodings?.length ? p.encodings : [{}];
-    p.encodings[0].maxBitrate = 8_000_000; p.encodings[0].maxFramerate = 30;
+    p.encodings[0].maxBitrate = 8_000_000; p.encodings[0].maxFramerate = 30; p.encodings[0].priority = 'high'; p.encodings[0].networkPriority = 'high';
     p.degradationPreference = 'balanced';
     s.setParameters(p).catch(() => {});
   });
