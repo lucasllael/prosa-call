@@ -46,6 +46,9 @@
   #empty { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; color:var(--mute); text-align:center; padding:20px; }
   #empty b { color:var(--text); font-size:18px; }
   #who { position:absolute; left:12px; top:12px; background:rgba(0,0,0,.55); padding:4px 10px; border-radius:8px; font-size:13px; }
+  #stats { position:absolute; right:12px; top:12px; background:rgba(0,0,0,.55); padding:4px 10px; border-radius:8px; font-size:12px; color:var(--mute); white-space:pre; text-align:right; font-variant-numeric:tabular-nums; }
+  #stats.bad { color:#ffb86b; }
+  footer select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 8px; font:inherit; font-size:13px; }
 
   footer { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); align-items:center; flex-wrap:wrap; justify-content:center; padding-bottom:max(10px, env(safe-area-inset-bottom)); }
   footer label { display:inline-flex; align-items:center; gap:8px; color:var(--mute); font-size:13px; }
@@ -74,11 +77,17 @@
   <div id="stage">
     <video id="screen" playsinline autoplay></video>
     <div id="who" class="hidden"></div>
+    <div id="stats" class="hidden"></div>
     <div id="empty"><b>Ninguém compartilhando a tela</b><span>No PC, clique em "Compartilhar tela" e marque "Compartilhar áudio" para o som do filme ir junto. Use fone para não dar eco.</span></div>
   </div>
   <footer>
     <button class="btn on" id="mic">Mic ligado</button>
     <button class="btn acc" id="share">Compartilhar tela</button>
+    <label id="qual-l">Qualidade <select id="qual">
+      <option value="leve">Leve (720p)</option>
+      <option value="normal">Normal (1080p)</option>
+      <option value="max">Máxima</option>
+    </select></label>
     <label>Volume da tela <input type="range" id="vol" min="0" max="100" value="100"></label>
     <button class="btn" id="full">Tela cheia</button>
     <button class="btn off" id="leave">Sair</button>
@@ -126,20 +135,37 @@ function fmtp(sdp, pt, extra){
 function sdpHi(sdp){
   const o = sdp.match(/a=rtpmap:(\d+) opus\/48000/i);
   if (o) sdp = fmtp(sdp, o[1], 'stereo=1;sprop-stereo=1;maxaveragebitrate=256000');
-  /* vídeo já começa em 4 Mbps em vez de subir devagar do zero */
-  for (const m of [...sdp.matchAll(/a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\/90000/gi)]) sdp = fmtp(sdp, m[1], 'x-google-start-bitrate=4000;x-google-min-bitrate=1500');
+  /* vídeo começa em 2,5 Mbps e sobe sozinho; sem piso, para poder descer quando a internet aperta
+     (o piso antigo de 1,5 Mbps forçava mais dados do que a conexão aguentava e o vídeo congelava) */
+  for (const m of [...sdp.matchAll(/a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\/90000/gi)]) sdp = fmtp(sdp, m[1], 'x-google-start-bitrate=2500');
   return sdp;
 }
-/* vídeo da tela: até 8 Mbps, 30 fps */
+/* qualidade da tela: altura máxima + teto de bitrate. Prioriza manter os quadros por segundo (filme fluido) */
+const QUAL = {
+  leve:   { h:720,  bps:2_500_000, label:'Leve (720p)' },
+  normal: { h:1080, bps:6_000_000, label:'Normal (1080p)' },
+  max:    { h:1080, bps:12_000_000, label:'Máxima' },
+};
+let qual = QUAL[localStorage.getItem('prosa-qual')] ? localStorage.getItem('prosa-qual') : 'normal';
+function tuneSender(s){
+  if (!s.track || s.track.kind !== 'video') return;
+  const q = QUAL[qual], h = s.track.getSettings().height || q.h;
+  const p = s.getParameters(); p.encodings = p.encodings?.length ? p.encodings : [{}];
+  const e = p.encodings[0];
+  e.maxBitrate = q.bps; e.maxFramerate = 30; e.priority = 'high'; e.networkPriority = 'high';
+  e.scaleResolutionDownBy = Math.max(1, h / q.h);
+  p.degradationPreference = 'maintain-framerate';
+  s.setParameters(p).catch(() => {});
+}
 function tune(call){
   const pc = call.peerConnection; if (!pc) return;
-  const go = () => pc.getSenders().forEach(s => {
-    if (!s.track || s.track.kind !== 'video') return;
-    const p = s.getParameters(); p.encodings = p.encodings?.length ? p.encodings : [{}];
-    p.encodings[0].maxBitrate = 8_000_000; p.encodings[0].maxFramerate = 30; p.encodings[0].priority = 'high'; p.encodings[0].networkPriority = 'high';
-    p.degradationPreference = 'balanced';
-    s.setParameters(p).catch(() => {});
-  });
+  const go = () => pc.getSenders().forEach(tuneSender);
+  go(); pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'connected') go(); });
+}
+/* quem assiste guarda ~0,5 s de folga: absorve oscilação da internet sem engasgar (áudio e vídeo juntos, sem perder sincronia) */
+function buffer(call){
+  const pc = call.peerConnection; if (!pc) return;
+  const go = () => pc.getReceivers().forEach(r => { if ('jitterBufferTarget' in r) r.jitterBufferTarget = 500; else if ('playoutDelayHint' in r) r.playoutDelayHint = 0.5; });
   go(); pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'connected') go(); });
 }
 
@@ -160,7 +186,7 @@ $('#enter').onclick = async () => {
     toast('Sem microfone: você entra só ouvindo.');
   }
   $('#lobby').classList.add('hidden'); $('#call').classList.remove('hidden');
-  if (!navigator.mediaDevices.getDisplayMedia) $('#share').classList.add('hidden');   // celular não compartilha tela
+  if (!navigator.mediaDevices.getDisplayMedia) { $('#share').classList.add('hidden'); $('#qual-l').classList.add('hidden'); }   // celular não compartilha tela
   paintMic(); paintPeople(); join();
 };
 
@@ -223,6 +249,7 @@ function wireConn(conn){
     else if (m.t === 'mic') { x.nomic = !m.on; paintPeople(); }
     else if (m.t === 'peers') m.list.forEach(id => { if (!peers.get(id)?.conn) connectTo(id); });
     else if (m.t === 'screen-off') screenGone(conn.peer);
+    else if (m.t === 'rx') { x.rx = m; x.rxAt = Date.now(); }
   });
   conn.on('close', () => dropPeer(conn.peer));
   conn.on('error', () => dropPeer(conn.peer));
@@ -236,7 +263,9 @@ function wireMic(call){
 }
 function wireScreenIn(call){
   const x = P(call.peer); x.scrIn = call;
+  buffer(call);
   call.on('stream', s => {
+    buffer(call);
     watching = call.peer;
     const v = $('#screen'); v.srcObject = s; v.muted = false; v.volume = $('#vol').value / 100; v.play().catch(blocked);
     $('#empty').classList.add('hidden'); $('#who').textContent = (x.name || 'Alguém') + ' está compartilhando'; $('#who').classList.remove('hidden');
@@ -294,6 +323,60 @@ function stopShare(){
   if (watching && peers.get(watching)?.scrIn) { $('#screen').srcObject = peers.get(watching).scrIn.remoteStream; $('#screen').muted = false; }
   else clearStage();
 }
+
+/* ---------- medidor: mostra o que está segurando a imagem ---------- */
+const LIMIT = { bandwidth:'internet de envio no limite', cpu:'PC no limite, tente "Leve"', other:'limitado' };
+async function videoStat(pc, type){
+  if (!pc) return null;
+  let r = null;
+  (await pc.getStats()).forEach(s => { if (s.type === type && (s.kind || s.mediaType) === 'video') r = s; });
+  return r;
+}
+function rate(x, key, bytes, now){
+  const prev = x[key]; x[key] = { bytes, now };
+  return prev && now > prev.now ? (bytes - prev.bytes) * 8 / (now - prev.now) / 1000 : 0;   // Mbps
+}
+async function tick(){
+  const el = $('#stats'), lines = []; let bad = false;
+  try {
+    if (screen) {
+      for (const [, x] of peers) {
+        const o = await videoStat(x.scrOut?.peerConnection, 'outbound-rtp'); if (!o) continue;
+        const mbps = rate(x, '_tx', o.bytesSent, o.timestamp), fps = Math.round(o.framesPerSecond || 0);
+        let why = o.qualityLimitationReason;
+        if (why === 'bandwidth' && mbps >= QUAL[qual].bps / 1e6 * 0.85) why = 'none';   // só bateu no teto escolhido, não é a internet
+        const lim = why && why !== 'none' ? ' · ' + (LIMIT[why] || why) : '';
+        lines.push(`Enviando para ${x.name}: ${o.frameHeight || '?'}p · ${fps} fps · ${mbps.toFixed(1)} Mbps${lim}`);
+        if (lim || (fps && fps < 20)) bad = true;
+        if (x.rx && Date.now() - x.rxAt < 5000) {
+          lines.push(`${x.name} recebe: ${x.rx.h}p · ${x.rx.fps} fps · perda ${x.rx.loss}%${x.rx.freezes ? ' · ' + x.rx.freezes + ' travadas' : ''}`);
+          if (x.rx.fps < 20 || x.rx.loss > 2) bad = true;
+        }
+      }
+    } else if (watching && peers.get(watching)?.scrIn) {
+      const x = peers.get(watching), i = await videoStat(x.scrIn.peerConnection, 'inbound-rtp');
+      if (i) {
+        const mbps = rate(x, '_rx', i.bytesReceived, i.timestamp), fps = Math.round(i.framesPerSecond || 0);
+        const prev = x._loss || { lost:0, got:0 }, lost = (i.packetsLost || 0) - prev.lost, got = (i.packetsReceived || 0) - prev.got;
+        x._loss = { lost:i.packetsLost || 0, got:i.packetsReceived || 0 };
+        const loss = lost > 0 && got + lost > 0 ? +(100 * lost / (got + lost)).toFixed(1) : 0;
+        const freezes = i.freezeCount || 0;
+        lines.push(`Recebendo: ${i.frameHeight || '?'}p · ${fps} fps · ${mbps.toFixed(1)} Mbps · perda ${loss}%`);
+        if (fps < 20 || loss > 2) bad = true;
+        try { x.conn?.open && x.conn.send({ t:'rx', fps, h:i.frameHeight || 0, loss, freezes }); } catch {}
+      }
+    }
+  } catch {}
+  el.textContent = lines.join('\n'); el.classList.toggle('hidden', !lines.length); el.classList.toggle('bad', bad);
+}
+setInterval(tick, 2000);
+
+$('#qual').value = qual;
+$('#qual').onchange = e => {
+  qual = e.target.value; localStorage.setItem('prosa-qual', qual);
+  peers.forEach(x => x.scrOut?.peerConnection?.getSenders().forEach(tuneSender));
+  if (screen) toast('Qualidade: ' + QUAL[qual].label);
+};
 
 /* ---------- controles ---------- */
 function paintMic(){ const b = $('#mic'); b.textContent = micOn ? 'Mic ligado' : 'Mic desligado'; b.className = 'btn ' + (micOn ? 'on' : 'off'); }
